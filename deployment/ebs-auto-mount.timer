@@ -1,0 +1,13 @@
+[Unit]
+Description=EBS Auto-Mount Timer
+Documentation=https://github.com/your-org/ebs-auto-mount
+Requires=ebs-auto-mount.service
+
+[Timer]
+# Run on boot and then every 5 minutes
+OnBootSec=2min
+OnUnitActiveSec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
