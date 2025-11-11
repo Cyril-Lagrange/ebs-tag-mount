@@ -1,7 +1,8 @@
 #!/bin/bash
 set -e
 
-PACKAGE="ebs-auto-mount-0.1.0.tar.gz"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PACKAGE="$SCRIPT_DIR/../ebs-auto-mount-0.1.0.tar.gz"
 TEST_DIR="/tmp/ebs-auto-mount-test"
 
 echo "=== EBS Auto-Mount Package Test ==="

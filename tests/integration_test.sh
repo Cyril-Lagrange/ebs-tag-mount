@@ -142,13 +142,18 @@ validate_prerequisites() {
         exit 1
     fi
     
+    # Determine script directory and package location
+    local script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    local package_path="$script_dir/../ebs-auto-mount-0.1.0.tar.gz"
+    
     # Check if package exists (look in parent directory)
-    if [ ! -f "../ebs-auto-mount-0.1.0.tar.gz" ]; then
-        log_error "Package ebs-auto-mount-0.1.0.tar.gz not found in parent directory. Run ./build-package.sh first."
+    if [ ! -f "$package_path" ]; then
+        log_error "Package ebs-auto-mount-0.1.0.tar.gz not found at $package_path. Run ./build-package.sh first."
         exit 1
     fi
     
     log_info "Prerequisites validated"
+    log_info "Package found at: $package_path"
 }
 
 # Get latest Rocky Linux 8 AMI
@@ -207,8 +212,12 @@ create_s3_bucket() {
 upload_package() {
     log_info "Uploading package to S3..."
     
+    # Determine script directory and package location
+    local script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    local package_path="$script_dir/../ebs-auto-mount-0.1.0.tar.gz"
+    
     local s3_key="package/ebs-auto-mount-0.1.0.tar.gz"
-    aws s3 cp ../ebs-auto-mount-0.1.0.tar.gz "s3://$S3_BUCKET/$s3_key" --region "$REGION"
+    aws s3 cp "$package_path" "s3://$S3_BUCKET/$s3_key" --region "$REGION"
     
     S3_OBJECTS+=("$s3_key")
     
