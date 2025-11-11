@@ -18,7 +18,7 @@ echo ""
 # Step 2: Run installation
 echo "Step 2: Running installation..."
 cd "$TEST_DIR/ebs-auto-mount-0.1.0"
-sudo ./install.sh ./ebs-auto-mount
+sudo ./install.sh
 echo "✓ Installation complete"
 echo ""
 
@@ -46,13 +46,6 @@ echo "Step 6: Checking recent logs (with full output)..."
 sudo journalctl -u ebs-auto-mount.service -n 50 --no-pager -o cat
 echo ""
 
-# Step 6b: Manually trigger the service to see real-time output
-echo "Step 6b: Manually triggering service to see output..."
-sudo systemctl start ebs-auto-mount.service
-sleep 6
-echo "Service output:"
-sudo journalctl -u ebs-auto-mount.service -n 30 --no-pager --since "30 seconds ago"
-echo ""
 
 # Step 7: Check mounted volumes
 echo "Step 7: Checking for mounted EBS volumes..."
@@ -60,6 +53,8 @@ lsblk
 echo ""
 df -h | grep -E "(Filesystem|/mnt)" || echo "No volumes mounted under /mnt"
 echo ""
+
+ read -p "Press [Enter] key to cleanup..."
 
 # Step 8: Cleanup
 echo "Step 8: Cleaning up..."

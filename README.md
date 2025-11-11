@@ -335,6 +335,12 @@ cargo fmt --check
 
 # Run clippy for linting
 cargo clippy -- -D warnings
+
+# Run integration tests (requires AWS credentials)
+./build-package.sh
+cd tests
+./validate_prerequisites.sh  # Optional: check prerequisites
+./integration_test.sh         # Run full AWS integration test
 ```
 
 ### Project Structure

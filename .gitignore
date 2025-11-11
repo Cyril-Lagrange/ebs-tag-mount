@@ -35,3 +35,8 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.temp
+
+# Test artifacts
+/tests/*.log
+/tests/test-results/
+/tmp/ebs-auto-mount-test-*/

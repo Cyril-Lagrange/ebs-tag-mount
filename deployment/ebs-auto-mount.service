@@ -3,49 +3,15 @@ Description=EBS Auto-Mount Service
 Documentation=https://github.com/your-org/ebs-auto-mount
 After=network-online.target
 Wants=network-online.target
-ConditionPathExists=/usr/local/bin/ebs-auto-mount
 
 [Service]
 Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/local/bin/ebs-auto-mount-wrapper
+ExecStart=/usr/local/bin/ebs-auto-mount
 User=root
 Group=root
-
-# Logging configuration
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=ebs-auto-mount
-
-# Environment variables for configuration
-Environment=EBS_AUTO_MOUNT_SERVER_TAG_KEY=EBS-TAG-MOUNT-SERVER
-Environment=EBS_AUTO_MOUNT_PATH_TAG_KEY=EBS-TAG-MOUNT-PATH
-Environment=EBS_AUTO_MOUNT_FILESYSTEM_TYPE=xfs
-Environment=EBS_AUTO_MOUNT_ATTACHMENT_TIMEOUT=300
-Environment=EBS_AUTO_MOUNT_AUTO_FORMAT=true
-Environment=EBS_AUTO_MOUNT_CREATE_DIRS=true
-Environment=EBS_AUTO_MOUNT_LOG_LEVEL=info
-
-# Security settings
-# Note: All namespace isolation is disabled to allow mounts to persist to the host
-# This is required for the mount operations to be visible system-wide
-NoNewPrivileges=false
-PrivateTmp=false
-PrivateDevices=false
-PrivateNetwork=false
-PrivateUsers=false
-ProtectSystem=false
-ProtectHome=false
-ProtectKernelTunables=false
-ProtectKernelModules=false
-ProtectControlGroups=false
-ReadWritePaths=/mnt /opt /data
-
-# Restart policy
-Restart=on-failure
-RestartSec=30
-TimeoutStartSec=600
-
 
 [Install]
 WantedBy=multi-user.target

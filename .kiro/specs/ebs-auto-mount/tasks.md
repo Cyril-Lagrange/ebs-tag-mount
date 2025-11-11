@@ -121,10 +121,10 @@
     - Mock AWS SDK clients for isolated testing
     - _Requirements: 1.3, 4.1, 4.2_
 
-  - [ ] 10.2 Implement integration tests
-    - Create integration tests using localstack for AWS API interactions
-    - Test end-to-end volume processing pipeline
-    - Validate filesystem operations with temporary test filesystems
+  - [x] 10.2 Implement integration tests
+    - Create integration tests that will create temporary EC2 instance and EBS volumes with appropriate tags
+    - The ebs-auto-mount service should be installed via the user data by copying it to a temporary S3 bucket (user data should also install awscli)
+    - The test should validat that after reboot the EBD volumes are remounted correctly and that When new EBS volumes are created with the correct TAGs, they get mounted automatically when the timer triggers
     - _Requirements: 1.1, 2.2, 3.4_
 
 - [x] 11. Create deployment and configuration documentation
