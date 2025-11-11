@@ -735,19 +735,43 @@ test_new_volume_mount() {
     # Wait for volume to be available
     aws ec2 wait volume-available --volume-ids "$volume3_id" --region "$REGION"
     
-    # Trigger the service manually
-    log_info "Triggering ebs-auto-mount service..."
-    local command_id=$(aws ssm send-command \
-        --region "$REGION" \
-        --instance-ids "$INSTANCE_ID" \
-        --document-name "AWS-RunShellScript" \
-        --parameters 'commands=["systemctl start ebs-auto-mount.service"]' \
-        --query 'Command.CommandId' \
-        --output text)
+    # Wait for the timer to trigger automatically (6 minutes)
+    log_info "Waiting for ebs-auto-mount.timer to trigger automatically (6 minutes)..."
+    local max_wait=360  # 6 minutes
+    local elapsed=0
+    local interval=30
     
-    sleep 30
+    while [ $elapsed -lt $max_wait ]; do
+        sleep $interval
+        elapsed=$((elapsed + interval))
+        log_info "Waiting for timer... ($elapsed/$max_wait seconds)"
+        
+        # Check if the volume is mounted
+        local command_id=$(aws ssm send-command \
+            --region "$REGION" \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --parameters 'commands=["df -h | grep /mnt/test-volume3 || echo \"not mounted\""]' \
+            --query 'Command.CommandId' \
+            --output text 2>/dev/null || echo "")
+        
+        if [ -n "$command_id" ]; then
+            sleep 5
+            local output=$(aws ssm get-command-invocation \
+                --region "$REGION" \
+                --command-id "$command_id" \
+                --instance-id "$INSTANCE_ID" \
+                --query 'StandardOutputContent' \
+                --output text 2>/dev/null || echo "")
+            
+            if echo "$output" | grep -q "/mnt/test-volume3"; then
+                log_info "✓ New volume was automatically mounted by timer"
+                return 0
+            fi
+        fi
+    done
     
-    # Verify the new volume is mounted
+    # Final check after timeout
     local command_id=$(aws ssm send-command \
         --region "$REGION" \
         --instance-ids "$INSTANCE_ID" \
@@ -769,7 +793,7 @@ test_new_volume_mount() {
         log_info "✓ New volume was automatically mounted"
         return 0
     else
-        log_error "✗ New volume was not mounted"
+        log_error "✗ New volume was not mounted after 6 minutes"
         log_info "Output: $output"
         return 1
     fi
