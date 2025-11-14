@@ -24,9 +24,27 @@ impl AwsClientManager {
             .load()
             .await;
         
-        // Get region from config or detect from environment
-        let region = Self::detect_region(&config)?;
+        // Get region from config or detect from environment/metadata
+        let region = match Self::detect_region(&config) {
+            Ok(region) => region,
+            Err(_) => {
+                // Try to detect from instance metadata as last resort
+                debug!("Standard region detection failed, trying instance metadata");
+                Self::detect_region_from_metadata().await?
+            }
+        };
         debug!("Using AWS region: {}", region);
+        
+        // Rebuild config with detected region if it wasn't set
+        let config = if config.region().is_none() {
+            info!("Rebuilding AWS config with detected region: {}", region);
+            aws_config::defaults(BehaviorVersion::latest())
+                .region(aws_config::Region::new(region.clone()))
+                .load()
+                .await
+        } else {
+            config
+        };
         
         let ec2_client = Ec2Client::new(&config);
         
@@ -82,6 +100,135 @@ impl AwsClientManager {
                     "No AWS region configured. Set AWS_REGION environment variable or configure AWS CLI".to_string()
                 ))
             }
+        }
+    }
+    
+    /// Detect region from EC2 instance metadata service
+    async fn detect_region_from_metadata() -> Result<String, AwsError> {
+        debug!("Attempting to detect region from EC2 instance metadata");
+        
+        // Try IMDSv2 first
+        match Self::query_imds_for_region_v2().await {
+            Ok(region) => {
+                info!("Detected region from instance metadata (IMDSv2): {}", region);
+                Ok(region)
+            }
+            Err(_) => {
+                // Fallback to IMDSv1
+                debug!("IMDSv2 failed, trying IMDSv1 for region detection");
+                match Self::query_imds_for_region_v1().await {
+                    Ok(region) => {
+                        info!("Detected region from instance metadata (IMDSv1): {}", region);
+                        Ok(region)
+                    }
+                    Err(e) => {
+                        debug!("Failed to detect region from instance metadata: {}", e);
+                        Err(AwsError::Config(
+                            "Could not detect region from instance metadata. Set AWS_REGION environment variable or configure AWS CLI".to_string()
+                        ))
+                    }
+                }
+            }
+        }
+    }
+    
+    /// Query IMDS for region using IMDSv2
+    async fn query_imds_for_region_v2() -> Result<String, AwsError> {
+        use std::time::Duration;
+        
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|e| AwsError::Config(format!("HTTP client error: {}", e)))?;
+        
+        // Get token
+        let token_response = client
+            .put("http://169.254.169.254/latest/api/token")
+            .header("X-aws-ec2-metadata-token-ttl-seconds", "21600")
+            .send()
+            .await
+            .map_err(|e| AwsError::Config(format!("IMDS token request failed: {}", e)))?;
+        
+        if !token_response.status().is_success() {
+            return Err(AwsError::Config(
+                format!("IMDS token request failed with status: {}", token_response.status())
+            ));
+        }
+        
+        let token = token_response.text().await
+            .map_err(|e| AwsError::Config(format!("Failed to read token: {}", e)))?;
+        
+        // Get availability zone
+        let az_response = client
+            .get("http://169.254.169.254/latest/meta-data/placement/availability-zone")
+            .header("X-aws-ec2-metadata-token", &token)
+            .send()
+            .await
+            .map_err(|e| AwsError::Config(format!("IMDS AZ request failed: {}", e)))?;
+        
+        if !az_response.status().is_success() {
+            return Err(AwsError::Config(
+                format!("IMDS AZ request failed with status: {}", az_response.status())
+            ));
+        }
+        
+        let az = az_response.text().await
+            .map_err(|e| AwsError::Config(format!("Failed to read AZ: {}", e)))?;
+        
+        // Extract region from availability zone (e.g., "us-east-1a" -> "us-east-1")
+        Self::extract_region_from_az(&az)
+    }
+    
+    /// Query IMDS for region using IMDSv1
+    async fn query_imds_for_region_v1() -> Result<String, AwsError> {
+        use std::time::Duration;
+        
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|e| AwsError::Config(format!("HTTP client error: {}", e)))?;
+        
+        // Get availability zone
+        let az_response = client
+            .get("http://169.254.169.254/latest/meta-data/placement/availability-zone")
+            .send()
+            .await
+            .map_err(|e| AwsError::Config(format!("IMDS AZ request failed: {}", e)))?;
+        
+        if !az_response.status().is_success() {
+            return Err(AwsError::Config(
+                format!("IMDS AZ request failed with status: {}", az_response.status())
+            ));
+        }
+        
+        let az = az_response.text().await
+            .map_err(|e| AwsError::Config(format!("Failed to read AZ: {}", e)))?;
+        
+        // Extract region from availability zone
+        Self::extract_region_from_az(&az)
+    }
+    
+    /// Extract region from availability zone string
+    fn extract_region_from_az(az: &str) -> Result<String, AwsError> {
+        let az = az.trim();
+        
+        // AZ format is typically "region-az" like "us-east-1a"
+        // Remove the last character (the AZ letter) to get the region
+        if az.len() < 2 {
+            return Err(AwsError::Config(
+                format!("Invalid availability zone format: {}", az)
+            ));
+        }
+        
+        // Find the last character and check if it's a letter
+        let last_char = az.chars().last().unwrap();
+        if last_char.is_ascii_lowercase() {
+            let region = &az[..az.len() - 1];
+            Ok(region.to_string())
+        } else {
+            Err(AwsError::Config(
+                format!("Invalid availability zone format: {}", az)
+            ))
         }
     }
     
