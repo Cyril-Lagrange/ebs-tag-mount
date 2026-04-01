@@ -13,6 +13,7 @@ use crate::services::{
     AwsClientManager, MetadataService, DiscoveryService, 
     AttachmentService, FilesystemService, MountService
 };
+use crate::services::ownership::{OwnershipParser, OwnershipApplicator};
 
 #[tokio::main]
 async fn main() -> Result<(), EbsAutoMountError> {
@@ -138,7 +139,8 @@ async fn run_processing_pipeline(config: &Config) -> Result<Vec<ProcessingResult
     let volume_candidates = match discovery_service.find_matching_volumes(
         &server_tag, 
         &instance_metadata.availability_zone,
-        &instance_metadata.instance_id
+        &instance_metadata.instance_id,
+        &config.ownership_tag_key,
     ).await {
         Ok(candidates) => {
             let duration = step_start.elapsed();
@@ -512,6 +514,36 @@ async fn process_single_volume(
         }
     }
     
+    // Step 6: Apply ownership if specified
+    if let Some(ref ownership_tag_value) = candidate.ownership_tag {
+        info!("Ownership tag detected for volume {}: {}", volume_id, ownership_tag_value);
+
+        match OwnershipParser::parse(ownership_tag_value) {
+            Ok(ownership) => {
+                info!("Parsed ownership for volume {}: uid={}, gid={}",
+                      volume_id, ownership.uid, ownership.gid);
+
+                match OwnershipApplicator::apply(mount_path, &ownership, volume_id, config.dry_run) {
+                    Ok(()) => {
+                        operations_completed.push("ownership applied".to_string());
+                    }
+                    Err(e) => {
+                        error!("Failed to apply ownership to {} for volume {}: {}",
+                               mount_path, volume_id, e);
+                        // Note: We don't fail the entire operation, volume remains mounted
+                    }
+                }
+            }
+            Err(e) => {
+                error!("Failed to parse ownership tag '{}' for volume {}: {}",
+                       ownership_tag_value, volume_id, e);
+                // Note: We don't fail the entire operation, volume remains mounted
+            }
+        }
+    } else {
+        debug!("No ownership tag specified for volume {}, using default ownership", volume_id);
+    }
+
     let total_processing_duration = processing_start.elapsed();
     info!("Successfully completed processing for volume {} -> {} in {:.2}s", 
           volume_id, mount_path, total_processing_duration.as_secs_f64());

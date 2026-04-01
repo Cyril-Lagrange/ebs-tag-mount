@@ -21,6 +21,16 @@ echo "Step 2: Running installation..."
 cd "$TEST_DIR/ebs-auto-mount-0.1.0"
 sudo ./install.sh
 echo "✓ Installation complete"
+
+# Set log level to debug and re-run the service
+echo "  → Setting log level to debug..."
+sudo sed -i 's/^EBS_AUTO_MOUNT_LOG_LEVEL=.*/EBS_AUTO_MOUNT_LOG_LEVEL=debug/' /etc/ebs-auto-mount/ebs-auto-mount.conf
+echo "  → Restarting service with debug logging..."
+sudo systemctl stop ebs-auto-mount.service 2>/dev/null || true
+sudo systemctl restart ebs-auto-mount.service
+echo "  → Waiting for service to complete..."
+sudo systemctl start ebs-auto-mount.service 2>/dev/null || true
+sleep 5
 echo ""
 
 # Step 3: Check service status
@@ -33,7 +43,7 @@ echo "Step 4: Verifying service is running..."
 if sudo systemctl is-active --quiet ebs-auto-mount.service; then
     echo "✓ Service is active"
 else
-    echo "✗ Service is not active"
+    echo "✗ Service is not active (oneshot service completed)"
 fi
 echo ""
 
@@ -44,7 +54,7 @@ echo ""
 
 # Step 6: Check logs with full output
 echo "Step 6: Checking recent logs (with full output)..."
-sudo journalctl -u ebs-auto-mount.service -n 50 --no-pager -o cat
+sudo journalctl -u ebs-auto-mount.service --no-pager -o cat --since "1 minute ago"
 echo ""
 
 
@@ -59,8 +69,8 @@ echo ""
 
 # Step 8: Cleanup
 echo "Step 8: Cleaning up..."
-cd -
-sudo ./deployment/uninstall.sh
+cd "$SCRIPT_DIR"
+sudo "$SCRIPT_DIR/../deployment/uninstall.sh"
 rm -rf "$TEST_DIR"
 echo "✓ Cleanup complete"
 echo ""

@@ -24,6 +24,7 @@ impl DiscoveryService {
         server_tag: &str,
         availability_zone: &str,
         instance_id: &str,
+        ownership_tag_key: &str,
     ) -> Result<Vec<VolumeCandidate>, DiscoveryError> {
         info!(
             "Discovering EBS volumes for server tag '{}' in AZ '{}'",
@@ -38,7 +39,7 @@ impl DiscoveryService {
         debug!("Found {} total volumes in AZ '{}'", volumes.len(), availability_zone);
 
         // Filter volumes by server tag and extract mount paths
-        let candidates = self.filter_by_server_tag(volumes, server_tag, instance_id)?;
+        let candidates = self.filter_by_server_tag(volumes, server_tag, instance_id, ownership_tag_key)?;
         
         info!(
             "Found {} matching volume candidates for server tag '{}'",
@@ -142,6 +143,7 @@ impl DiscoveryService {
         volumes: Vec<Volume>,
         server_tag: &str,
         instance_id: &str,
+        ownership_tag_key: &str,
     ) -> Result<Vec<VolumeCandidate>, DiscoveryError> {
         let mut candidates = Vec::new();
         let mut skipped_attached = 0;
@@ -203,11 +205,14 @@ impl DiscoveryService {
                             .map(|s| VolumeState::from(s.as_str()))
                             .unwrap_or(VolumeState::Available);
 
-                        let candidate = VolumeCandidate::new(
+                        let mut candidate = VolumeCandidate::new(
                             volume_id.clone(),
                             mount_path.clone(),
                             current_state,
                         );
+
+                        // Read ownership tag if present
+                        candidate.ownership_tag = tags.get(ownership_tag_key).cloned();
 
                         debug!(
                             "Found matching volume: {} -> {} (state: {:?})",

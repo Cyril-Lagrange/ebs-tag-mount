@@ -89,6 +89,7 @@ EBS_AUTO_MOUNT_CREATE_DIRS=true
 EBS_AUTO_MOUNT_ATTACHMENT_TIMEOUT=300
 EBS_AUTO_MOUNT_LOG_LEVEL=info
 EBS_AUTO_MOUNT_DRY_RUN=false
+EBS_AUTO_MOUNT_OWNER_TAG_KEY=EBS-TAG-MOUNT-OWNER
 EOF
     fi
 }
@@ -112,10 +113,6 @@ install_systemd_service() {
         log_error "Timer file not found at $timer_file"
         exit 1
     fi
-    
-    # Update service file to use config file as EnvironmentFile
-    sed -i "/^\[Service\]/a EnvironmentFile=$CONFIG_DIR/ebs-auto-mount.conf" \
-        "$SYSTEMD_DIR/ebs-auto-mount.service"
 }
 
 enable_service() {

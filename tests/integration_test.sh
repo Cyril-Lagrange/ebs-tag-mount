@@ -597,21 +597,21 @@ create_volumes() {
     local az=$(get_instance_az)
     log_info "Instance is in availability zone: $az"
     
-    # Create volume 1 with encryption enabled
+    # Create volume 1 - WITH ownership tag (username format: nobody:nobody)
     local volume1_id=$(aws ec2 create-volume \
         --region "$REGION" \
         --availability-zone "$az" \
         --size 1 \
         --volume-type gp3 \
         --encrypted \
-        --tag-specifications "ResourceType=volume,Tags=[{Key=Name,Value=$TEST_PREFIX-vol1},{Key=EBS-TAG-MOUNT-SERVER,Value=$SERVER_TAG_VALUE},{Key=EBS-TAG-MOUNT-PATH,Value=/mnt/test-volume1}]" \
+        --tag-specifications "ResourceType=volume,Tags=[{Key=Name,Value=$TEST_PREFIX-vol1},{Key=EBS-TAG-MOUNT-SERVER,Value=$SERVER_TAG_VALUE},{Key=EBS-TAG-MOUNT-PATH,Value=/mnt/test-volume1},{Key=EBS-TAG-MOUNT-OWNER,Value=nobody:nobody}]" \
         --query 'VolumeId' \
         --output text)
     
     VOLUME_IDS+=("$volume1_id")
-    log_info "Created volume 1: $volume1_id"
+    log_info "Created volume 1: $volume1_id (ownership tag: nobody:nobody)"
     
-    # Create volume 2 with encryption enabled
+    # Create volume 2 - WITHOUT ownership tag (backward compatibility)
     local volume2_id=$(aws ec2 create-volume \
         --region "$REGION" \
         --availability-zone "$az" \
@@ -623,7 +623,7 @@ create_volumes() {
         --output text)
     
     VOLUME_IDS+=("$volume2_id")
-    log_info "Created volume 2: $volume2_id"
+    log_info "Created volume 2: $volume2_id (no ownership tag)"
     
     # Wait for volumes to be available
     log_info "Waiting for volumes to be available..."
@@ -710,6 +710,240 @@ verify_mounts() {
         log_error "✗ Volumes are not mounted correctly"
         return 1
     fi
+}
+
+# Verify ownership is correctly applied on mount points
+verify_ownership() {
+    log_info "Verifying mount point ownership..."
+    
+    local command_id=$(aws ssm send-command \
+        --region "$REGION" \
+        --instance-ids "$INSTANCE_ID" \
+        --document-name "AWS-RunShellScript" \
+        --parameters 'commands=["stat -c \"%U:%G\" /mnt/test-volume1", "stat -c \"%U:%G\" /mnt/test-volume2"]' \
+        --query 'Command.CommandId' \
+        --output text)
+    
+    sleep 5
+    
+    local output=$(aws ssm get-command-invocation \
+        --region "$REGION" \
+        --command-id "$command_id" \
+        --instance-id "$INSTANCE_ID" \
+        --query 'StandardOutputContent' \
+        --output text)
+    
+    log_info "Ownership status:"
+    echo "$output"
+    
+    local result=0
+    
+    # Volume 1 should be owned by nobody:nobody (has ownership tag)
+    local vol1_owner=$(echo "$output" | sed -n '1p')
+    if [ "$vol1_owner" == "nobody:nobody" ]; then
+        log_info "✓ Volume 1 (/mnt/test-volume1) ownership is nobody:nobody as expected"
+    else
+        log_error "✗ Volume 1 (/mnt/test-volume1) ownership is '$vol1_owner', expected 'nobody:nobody'"
+        result=1
+    fi
+    
+    # Volume 2 should have default ownership (root:root, no ownership tag)
+    local vol2_owner=$(echo "$output" | sed -n '2p')
+    if [ "$vol2_owner" == "root:root" ]; then
+        log_info "✓ Volume 2 (/mnt/test-volume2) ownership is root:root (default, no tag)"
+    else
+        log_error "✗ Volume 2 (/mnt/test-volume2) ownership is '$vol2_owner', expected 'root:root'"
+        result=1
+    fi
+    
+    return $result
+}
+
+# Test mixed batch processing with ownership tags
+test_mixed_batch_ownership() {
+    log_info "Testing mixed batch processing with ownership tags..."
+    
+    local az=$(get_instance_az)
+    
+    # Create volume 4 - WITH ownership tag (numeric format: 65534:65534 = nobody on most systems)
+    local volume4_id=$(aws ec2 create-volume \
+        --region "$REGION" \
+        --availability-zone "$az" \
+        --size 1 \
+        --volume-type gp3 \
+        --encrypted \
+        --tag-specifications "ResourceType=volume,Tags=[{Key=Name,Value=$TEST_PREFIX-vol4},{Key=EBS-TAG-MOUNT-SERVER,Value=$SERVER_TAG_VALUE},{Key=EBS-TAG-MOUNT-PATH,Value=/mnt/test-volume4},{Key=EBS-TAG-MOUNT-OWNER,Value=65534:65534}]" \
+        --query 'VolumeId' \
+        --output text)
+    
+    VOLUME_IDS+=("$volume4_id")
+    log_info "Created volume 4: $volume4_id (ownership tag: 65534:65534)"
+    
+    # Create volume 5 - WITHOUT ownership tag
+    local volume5_id=$(aws ec2 create-volume \
+        --region "$REGION" \
+        --availability-zone "$az" \
+        --size 1 \
+        --volume-type gp3 \
+        --encrypted \
+        --tag-specifications "ResourceType=volume,Tags=[{Key=Name,Value=$TEST_PREFIX-vol5},{Key=EBS-TAG-MOUNT-SERVER,Value=$SERVER_TAG_VALUE},{Key=EBS-TAG-MOUNT-PATH,Value=/mnt/test-volume5}]" \
+        --query 'VolumeId' \
+        --output text)
+    
+    VOLUME_IDS+=("$volume5_id")
+    log_info "Created volume 5: $volume5_id (no ownership tag)"
+    
+    # Wait for volumes to be available
+    aws ec2 wait volume-available --volume-ids "$volume4_id" --region "$REGION"
+    aws ec2 wait volume-available --volume-ids "$volume5_id" --region "$REGION"
+    
+    # Trigger the service manually
+    log_info "Triggering ebs-auto-mount service..."
+    local trigger_cmd_id=$(aws ssm send-command \
+        --region "$REGION" \
+        --instance-ids "$INSTANCE_ID" \
+        --document-name "AWS-RunShellScript" \
+        --parameters 'commands=["systemctl start ebs-auto-mount.service"]' \
+        --query 'Command.CommandId' \
+        --output text)
+    
+    sleep 30
+    
+    # Verify both volumes are mounted
+    local command_id=$(aws ssm send-command \
+        --region "$REGION" \
+        --instance-ids "$INSTANCE_ID" \
+        --document-name "AWS-RunShellScript" \
+        --parameters 'commands=["df -h | grep /mnt/test-volume4", "df -h | grep /mnt/test-volume5", "stat -c \"%U:%G %n\" /mnt/test-volume4", "stat -c \"%U:%G %n\" /mnt/test-volume5"]' \
+        --query 'Command.CommandId' \
+        --output text)
+    
+    sleep 5
+    
+    local output=$(aws ssm get-command-invocation \
+        --region "$REGION" \
+        --command-id "$command_id" \
+        --instance-id "$INSTANCE_ID" \
+        --query 'StandardOutputContent' \
+        --output text)
+    
+    log_info "Mixed batch mount and ownership status:"
+    echo "$output"
+    
+    local result=0
+    
+    # Both volumes should be mounted
+    if ! echo "$output" | grep -q "/mnt/test-volume4"; then
+        log_error "✗ Volume 4 is not mounted"
+        result=1
+    fi
+    if ! echo "$output" | grep -q "/mnt/test-volume5"; then
+        log_error "✗ Volume 5 is not mounted"
+        result=1
+    fi
+    
+    # Volume 4 should have numeric ownership applied (65534:65534)
+    if echo "$output" | grep -q "nobody:nobody /mnt/test-volume4\|65534:65534 /mnt/test-volume4"; then
+        log_info "✓ Volume 4 ownership correctly applied (numeric 65534:65534)"
+    else
+        log_error "✗ Volume 4 ownership not correctly applied"
+        result=1
+    fi
+    
+    # Volume 5 should have default ownership (root:root)
+    if echo "$output" | grep -q "root:root /mnt/test-volume5"; then
+        log_info "✓ Volume 5 has default ownership (root:root)"
+    else
+        log_error "✗ Volume 5 does not have default ownership"
+        result=1
+    fi
+    
+    if [ $result -eq 0 ]; then
+        log_info "✓ Mixed batch processing with ownership tags passed"
+    fi
+    
+    return $result
+}
+
+# Test error recovery with invalid ownership tag
+test_invalid_ownership_recovery() {
+    log_info "Testing error recovery with invalid ownership tag..."
+    
+    local az=$(get_instance_az)
+    
+    # Create volume 6 - WITH invalid ownership tag (nonexistent user)
+    local volume6_id=$(aws ec2 create-volume \
+        --region "$REGION" \
+        --availability-zone "$az" \
+        --size 1 \
+        --volume-type gp3 \
+        --encrypted \
+        --tag-specifications "ResourceType=volume,Tags=[{Key=Name,Value=$TEST_PREFIX-vol6},{Key=EBS-TAG-MOUNT-SERVER,Value=$SERVER_TAG_VALUE},{Key=EBS-TAG-MOUNT-PATH,Value=/mnt/test-volume6},{Key=EBS-TAG-MOUNT-OWNER,Value=nonexistentuser:nonexistentgroup}]" \
+        --query 'VolumeId' \
+        --output text)
+    
+    VOLUME_IDS+=("$volume6_id")
+    log_info "Created volume 6: $volume6_id (invalid ownership tag: nonexistentuser:nonexistentgroup)"
+    
+    # Wait for volume to be available
+    aws ec2 wait volume-available --volume-ids "$volume6_id" --region "$REGION"
+    
+    # Trigger the service manually
+    log_info "Triggering ebs-auto-mount service..."
+    local trigger_cmd_id=$(aws ssm send-command \
+        --region "$REGION" \
+        --instance-ids "$INSTANCE_ID" \
+        --document-name "AWS-RunShellScript" \
+        --parameters 'commands=["systemctl start ebs-auto-mount.service"]' \
+        --query 'Command.CommandId' \
+        --output text)
+    
+    sleep 30
+    
+    # Verify volume is still mounted despite invalid ownership tag
+    local command_id=$(aws ssm send-command \
+        --region "$REGION" \
+        --instance-ids "$INSTANCE_ID" \
+        --document-name "AWS-RunShellScript" \
+        --parameters 'commands=["df -h | grep /mnt/test-volume6", "stat -c \"%U:%G\" /mnt/test-volume6"]' \
+        --query 'Command.CommandId' \
+        --output text)
+    
+    sleep 5
+    
+    local output=$(aws ssm get-command-invocation \
+        --region "$REGION" \
+        --command-id "$command_id" \
+        --instance-id "$INSTANCE_ID" \
+        --query 'StandardOutputContent' \
+        --output text)
+    
+    log_info "Error recovery mount status:"
+    echo "$output"
+    
+    local result=0
+    
+    # Volume should still be mounted (error recovery: invalid tag doesn't prevent mounting)
+    if echo "$output" | grep -q "/mnt/test-volume6"; then
+        log_info "✓ Volume 6 is mounted despite invalid ownership tag (error recovery works)"
+    else
+        log_error "✗ Volume 6 is not mounted - invalid ownership tag prevented mounting"
+        result=1
+    fi
+    
+    # Ownership should be default (root:root) since the tag was invalid
+    if echo "$output" | grep -q "root:root"; then
+        log_info "✓ Volume 6 has default ownership (root:root) after invalid tag"
+    else
+        log_error "✗ Volume 6 does not have expected default ownership"
+        result=1
+    fi
+    
+    if [ $result -eq 0 ]; then
+        log_info "✓ Error recovery with invalid ownership tag passed"
+    fi
+    
+    return $result
 }
 
 # Test new volume auto-mount
@@ -840,11 +1074,36 @@ test_reboot_persistence() {
     
     if [ "$mount_count" -ge 3 ]; then
         log_info "✓ All volumes are mounted after reboot"
-        return 0
     else
         log_error "✗ Not all volumes are mounted after reboot (found $mount_count mounts)"
         return 1
     fi
+    
+    # Verify ownership is preserved after reboot for volume 1 (nobody:nobody)
+    local owner_cmd_id=$(aws ssm send-command \
+        --region "$REGION" \
+        --instance-ids "$INSTANCE_ID" \
+        --document-name "AWS-RunShellScript" \
+        --parameters 'commands=["stat -c \"%U:%G\" /mnt/test-volume1"]' \
+        --query 'Command.CommandId' \
+        --output text)
+    
+    sleep 5
+    
+    local owner_output=$(aws ssm get-command-invocation \
+        --region "$REGION" \
+        --command-id "$owner_cmd_id" \
+        --instance-id "$INSTANCE_ID" \
+        --query 'StandardOutputContent' \
+        --output text)
+    
+    if [ "$(echo "$owner_output" | tr -d '[:space:]')" == "nobody:nobody" ]; then
+        log_info "✓ Volume 1 ownership (nobody:nobody) preserved after reboot"
+    else
+        log_warn "Volume 1 ownership after reboot: '$owner_output' (ownership is re-applied by service)"
+    fi
+    
+    return 0
 }
 
 # Main test execution
@@ -872,7 +1131,19 @@ main() {
         test_failed=true
     fi
     
+    if ! verify_ownership; then
+        test_failed=true
+    fi
+    
     if ! test_new_volume_mount; then
+        test_failed=true
+    fi
+    
+    if ! test_mixed_batch_ownership; then
+        test_failed=true
+    fi
+    
+    if ! test_invalid_ownership_recovery; then
         test_failed=true
     fi
     

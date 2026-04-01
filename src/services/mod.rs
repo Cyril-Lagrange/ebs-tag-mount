@@ -6,6 +6,7 @@ pub mod discovery;
 pub mod attachment;
 pub mod filesystem;
 pub mod mount;
+pub mod ownership;
 
 // Re-export commonly used services
 pub use aws_client::AwsClientManager;

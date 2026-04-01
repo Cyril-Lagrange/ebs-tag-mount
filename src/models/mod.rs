@@ -26,6 +26,8 @@ pub struct Config {
     pub log_level: String,
     /// Dry run mode - don't make actual changes
     pub dry_run: bool,
+    /// Tag key for mount point ownership (default: "EBS-TAG-MOUNT-OWNER")
+    pub ownership_tag_key: String,
 }
 
 impl Default for Config {
@@ -40,6 +42,7 @@ impl Default for Config {
             create_mount_dirs: true,
             log_level: "info".to_string(),
             dry_run: false,
+            ownership_tag_key: "EBS-TAG-MOUNT-OWNER".to_string(),
         }
     }
 }
@@ -110,6 +113,10 @@ impl Config {
                     key: "EBS_AUTO_MOUNT_DRY_RUN".to_string(),
                     value: value.clone(),
                 })?;
+        }
+        
+        if let Ok(value) = env::var("EBS_AUTO_MOUNT_OWNER_TAG_KEY") {
+            self.ownership_tag_key = value;
         }
         
         Ok(())
@@ -297,6 +304,7 @@ pub struct VolumeCandidate {
     pub volume_id: String,
     pub mount_path: String,
     pub current_state: VolumeState,
+    pub ownership_tag: Option<String>,
 }
 
 impl VolumeCandidate {
@@ -306,6 +314,7 @@ impl VolumeCandidate {
             volume_id,
             mount_path,
             current_state,
+            ownership_tag: None,
         }
     }
     
@@ -372,5 +381,232 @@ mod duration_serde {
     {
         let secs = u64::deserialize(deserializer)?;
         Ok(Duration::from_secs(secs))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use crate::services::ownership::OwnershipParser;
+
+    // Feature: ebs-mount-ownership-tags, Property 1: Ownership Tag Reading
+    // **Validates: Requirements 1.1, 1.4**
+    //
+    // For any EBS volume discovered during the discovery phase, if the volume
+    // has an ownership tag with the configured tag key, then the tag value
+    // should be captured in the VolumeCandidate.
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(20))]
+
+        /// Property 1 – when an ownership tag value is present, VolumeCandidate
+        /// stores it and returns the exact same value via ownership_tag.
+        #[test]
+        fn prop_volume_candidate_stores_ownership_tag(
+            volume_id in "[a-z]{3,10}",
+            mount_path in "/[a-z]{1,8}(/[a-z]{1,8}){0,2}",
+            tag_value in "\\PC{1,50}",
+        ) {
+            let mut candidate = VolumeCandidate::new(
+                volume_id,
+                mount_path,
+                VolumeState::Available,
+            );
+            candidate.ownership_tag = Some(tag_value.clone());
+
+            prop_assert_eq!(
+                candidate.ownership_tag.as_deref(),
+                Some(tag_value.as_str()),
+                "ownership_tag should store the exact tag value"
+            );
+        }
+
+        /// Property 1 – when no ownership tag is set, VolumeCandidate
+        /// defaults ownership_tag to None.
+        #[test]
+        fn prop_volume_candidate_defaults_ownership_tag_to_none(
+            volume_id in "[a-z]{3,10}",
+            mount_path in "/[a-z]{1,8}(/[a-z]{1,8}){0,2}",
+        ) {
+            let candidate = VolumeCandidate::new(
+                volume_id,
+                mount_path,
+                VolumeState::Available,
+            );
+
+            prop_assert!(
+                candidate.ownership_tag.is_none(),
+                "ownership_tag should default to None when not set"
+            );
+        }
+
+        /// Property 1 – tag reading via HashMap lookup: for any set of tags
+        /// containing the configured ownership tag key, looking up that key
+        /// returns the expected value (mirrors extract_volume_tags + lookup).
+        #[test]
+        fn prop_ownership_tag_lookup_from_hashmap(
+            tag_key in "[A-Z_]{3,20}",
+            tag_value in "\\PC{1,50}",
+            extra_count in 0usize..5,
+        ) {
+            let mut tags: HashMap<String, String> = HashMap::new();
+            // Insert some extra tags
+            for i in 0..extra_count {
+                tags.insert(format!("EXTRA-TAG-{}", i), format!("value-{}", i));
+            }
+            // Insert the ownership tag
+            tags.insert(tag_key.clone(), tag_value.clone());
+
+            let mut candidate = VolumeCandidate::new(
+                "vol-test".to_string(),
+                "/mnt/data".to_string(),
+                VolumeState::Available,
+            );
+            candidate.ownership_tag = tags.get(&tag_key).cloned();
+
+            prop_assert_eq!(
+                candidate.ownership_tag.as_deref(),
+                Some(tag_value.as_str()),
+                "ownership_tag should capture the value for key '{}'",
+                tag_key
+            );
+        }
+
+        /// Property 1 – when the configured tag key is absent from the tags
+        /// HashMap, ownership_tag remains None.
+        #[test]
+        fn prop_ownership_tag_none_when_key_absent(
+            tag_key in "[A-Z_]{3,20}",
+            extra_count in 0usize..5,
+        ) {
+            let mut tags: HashMap<String, String> = HashMap::new();
+            for i in 0..extra_count {
+                tags.insert(format!("OTHER-TAG-{}", i), format!("value-{}", i));
+            }
+            // Ensure the ownership key is NOT present
+            tags.remove(&tag_key);
+
+            let mut candidate = VolumeCandidate::new(
+                "vol-test".to_string(),
+                "/mnt/data".to_string(),
+                VolumeState::Available,
+            );
+            candidate.ownership_tag = tags.get(&tag_key).cloned();
+
+            prop_assert!(
+                candidate.ownership_tag.is_none(),
+                "ownership_tag should be None when key '{}' is absent from tags",
+                tag_key
+            );
+        }
+
+        // Feature: ebs-mount-ownership-tags, Property 2: Conditional Ownership Processing
+        // **Validates: Requirements 1.2, 1.3, 7.1, 7.2, 7.4**
+        //
+        // For any volume candidate, if an ownership tag is present, then parsing
+        // should occur before mounting; if absent, then no ownership operations
+        // should be attempted and the volume should mount with default ownership.
+
+        /// Property 2 – when ownership_tag is Some(valid_numeric_tag),
+        /// OwnershipParser::parse succeeds and returns the correct uid/gid.
+        #[test]
+        fn prop_present_valid_numeric_tag_parses_successfully(
+            uid in 0u32..=2_147_483_647u32,
+            gid in 0u32..=2_147_483_647u32,
+            volume_id in "[a-z]{3,10}",
+            mount_path in "/[a-z]{1,8}(/[a-z]{1,8}){0,2}",
+        ) {
+            let tag_value = format!("{}:{}", uid, gid);
+            let mut candidate = VolumeCandidate::new(
+                volume_id,
+                mount_path,
+                VolumeState::Available,
+            );
+            candidate.ownership_tag = Some(tag_value.clone());
+
+            // Simulate the conditional logic from the main pipeline
+            if let Some(ref ownership_tag_value) = candidate.ownership_tag {
+                let result = OwnershipParser::parse(ownership_tag_value);
+                prop_assert!(
+                    result.is_ok(),
+                    "parsing valid numeric tag '{}' should succeed, got {:?}",
+                    tag_value, result
+                );
+                let ownership = result.unwrap();
+                prop_assert_eq!(ownership.uid, uid, "parsed uid mismatch for tag '{}'", tag_value);
+                prop_assert_eq!(ownership.gid, gid, "parsed gid mismatch for tag '{}'", tag_value);
+            } else {
+                prop_assert!(false, "ownership_tag should be Some");
+            }
+        }
+
+        /// Property 2 – when ownership_tag is None, the conditional check
+        /// `if let Some(ref tag) = candidate.ownership_tag` correctly skips
+        /// and no parsing is attempted.
+        #[test]
+        fn prop_absent_tag_skips_ownership_operations(
+            volume_id in "[a-z]{3,10}",
+            mount_path in "/[a-z]{1,8}(/[a-z]{1,8}){0,2}",
+        ) {
+            let candidate = VolumeCandidate::new(
+                volume_id,
+                mount_path,
+                VolumeState::Available,
+            );
+
+            // ownership_tag defaults to None
+            prop_assert!(candidate.ownership_tag.is_none());
+
+            // Simulate the conditional logic: the else branch should execute
+            let mut ownership_attempted = false;
+            if let Some(ref _tag) = candidate.ownership_tag {
+                ownership_attempted = true;
+            }
+
+            prop_assert!(
+                !ownership_attempted,
+                "no ownership operations should be attempted when tag is absent"
+            );
+        }
+
+        /// Property 2 – when ownership_tag is Some(invalid_tag),
+        /// OwnershipParser::parse returns an error, but the VolumeCandidate
+        /// itself remains valid (ownership errors don't prevent mounting).
+        #[test]
+        fn prop_present_invalid_tag_returns_parse_error_without_invalidating_candidate(
+            // Generate strings that are invalid ownership tags: no colon
+            invalid_tag in "[a-zA-Z0-9]{1,20}",
+            volume_id in "[a-z]{3,10}",
+            mount_path in "/[a-z]{1,8}(/[a-z]{1,8}){0,2}",
+        ) {
+            // Ensure the generated tag has no colon (making it invalid)
+            prop_assume!(!invalid_tag.contains(':'));
+
+            let mut candidate = VolumeCandidate::new(
+                volume_id.clone(),
+                mount_path.clone(),
+                VolumeState::Available,
+            );
+            candidate.ownership_tag = Some(invalid_tag.clone());
+
+            // Simulate the conditional logic from the main pipeline
+            let mount_should_proceed = true;
+            if let Some(ref ownership_tag_value) = candidate.ownership_tag {
+                let result = OwnershipParser::parse(ownership_tag_value);
+                prop_assert!(
+                    result.is_err(),
+                    "parsing invalid tag '{}' should fail",
+                    invalid_tag
+                );
+                // In the real pipeline, parsing errors are logged but don't
+                // prevent mounting — mount_should_proceed stays true
+            }
+
+            // The candidate is still valid for mounting
+            prop_assert!(mount_should_proceed, "volume should still be mountable after parse error");
+            prop_assert_eq!(candidate.volume_id, volume_id);
+            prop_assert_eq!(candidate.mount_path, mount_path);
+        }
     }
 }

@@ -6,6 +6,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+EnvironmentFile=/etc/ebs-auto-mount/ebs-auto-mount.conf
 ExecStart=/usr/local/bin/ebs-auto-mount
 User=root
 Group=root
@@ -14,4 +15,4 @@ StandardError=journal
 SyslogIdentifier=ebs-auto-mount
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=local-fs.target
