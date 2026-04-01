@@ -84,8 +84,9 @@ This pattern works equally well with CloudFormation, Pulumi, or any IaC tool tha
 ### 1. Installation
 
 ```bash
-# Download the latest release
-curl -LO https://github.com/your-org/ebs-auto-mount/releases/latest/download/ebs-auto-mount-latest.tar.gz
+# Download the latest version
+VERSION="1.0.2"
+curl -LO "https://github.com/your-org/ebs-auto-mount/releases/download/v${VERSION}/ebs-auto-mount-${VERSION}.tar.gz"
 
 # Extract and install
 tar -xzf ebs-auto-mount-latest.tar.gz
@@ -148,11 +149,8 @@ Download the pre-built package from the [GitHub Releases](https://github.com/you
 
 ```bash
 # Download a specific version
-VERSION="1.0.0"
+VERSION="1.0.2"
 curl -LO "https://github.com/your-org/ebs-auto-mount/releases/download/v${VERSION}/ebs-auto-mount-${VERSION}.tar.gz"
-
-# Or download the latest release
-curl -LO https://github.com/your-org/ebs-auto-mount/releases/latest/download/ebs-auto-mount-latest.tar.gz
 
 # Extract the package
 tar -xzf ebs-auto-mount-*.tar.gz
@@ -403,37 +401,6 @@ cargo clippy -- -D warnings
 cd tests
 ./validate_prerequisites.sh  # Optional: check prerequisites
 ./integration_test.sh         # Run full AWS integration test
-```
-
-### Project Structure
-
-```
-├── src/
-│   ├── main.rs              # CLI entry point and main orchestration
-│   ├── cli.rs               # Command-line argument parsing
-│   ├── models/              # Data structures and types
-│   │   └── mod.rs           # Volume, instance, and configuration models
-│   ├── services/            # Business logic services
-│   │   ├── aws_client.rs    # AWS SDK client management
-│   │   ├── metadata.rs      # EC2 instance metadata service
-│   │   ├── discovery.rs     # EBS volume discovery and tag matching
-│   │   ├── attachment.rs    # Volume attachment operations
-│   │   ├── filesystem.rs    # Filesystem detection and formatting
-│   │   ├── mount.rs         # Volume mounting operations
-│   │   └── mod.rs           # Service module exports
-│   └── errors/              # Error types and handling
-│       └── mod.rs           # Comprehensive error definitions
-├── deployment/              # Deployment and configuration files
-│   ├── ebs-auto-mount.service    # Systemd service file
-│   ├── ebs-auto-mount.timer      # Systemd timer file
-│   ├── ebs-auto-mount.conf       # Configuration template
-│   ├── iam-policy.json           # IAM policy template
-│   ├── install.sh                # Installation script
-│   ├── uninstall.sh              # Uninstallation script
-│   ├── ENVIRONMENT_VARIABLES.md  # Configuration documentation
-│   └── TROUBLESHOOTING.md        # Troubleshooting guide
-├── Cargo.toml               # Rust project configuration
-└── README.md               # This file
 ```
 
 ## Contributing
