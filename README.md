@@ -1,4 +1,4 @@
-# EBS Auto-Mount
+# EBS TAG-Mount
 
 Automatically discover, attach, format, and mount EBS volumes to EC2 instances based on tag matching.
 
