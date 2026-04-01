@@ -5,6 +5,7 @@ mod models;
 mod services;
 mod errors;
 mod cli;
+pub mod version;
 
 use crate::errors::{EbsAutoMountError, AttachmentError};
 use crate::models::{Config, ProcessingResult};
