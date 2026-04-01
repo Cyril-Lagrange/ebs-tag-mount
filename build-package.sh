@@ -121,8 +121,9 @@ copy_configuration_files() {
 copy_documentation() {
     log_step "Copying documentation"
     
-    # Copy main README
+    # Copy main README and LICENSE
     cp README.md "$PACKAGE_DIR/"
+    cp LICENSE "$PACKAGE_DIR/"
     
     # Copy deployment documentation
     cp deployment/EC2_SETUP.md "$PACKAGE_DIR/deployment/"
@@ -265,6 +266,7 @@ verify_package() {
         "install.sh"
         "uninstall.sh"
         "README.md"
+        "LICENSE"
         "INSTALL.md"
         "deployment/ebs-auto-mount.conf"
         "deployment/ebs-auto-mount.service"
