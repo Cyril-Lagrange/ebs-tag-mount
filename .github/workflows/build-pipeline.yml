@@ -47,16 +47,20 @@ jobs:
         run: chmod +x build-package.sh && ./build-package.sh
 
       - name: Commit version bump
+        id: commit
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Cargo.toml Cargo.lock
           git commit -m "ci: bump version to ${{ steps.version.outputs.new_version }} [skip ci]"
           git push
+          echo "sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
 
-      - name: Upload package artifact
-        uses: actions/upload-artifact@v4
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: ebs-auto-mount-package
-          path: ebs-auto-mount-${{ steps.version.outputs.new_version }}.tar.gz
-          retention-days: 30
+          tag_name: v${{ steps.version.outputs.new_version }}
+          name: v${{ steps.version.outputs.new_version }}
+          target_commitish: ${{ steps.commit.outputs.sha }}
+          body: "Release v${{ steps.version.outputs.new_version }}"
+          files: ebs-auto-mount-${{ steps.version.outputs.new_version }}.tar.gz
