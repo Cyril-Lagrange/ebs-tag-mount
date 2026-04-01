@@ -22,20 +22,75 @@ The system is designed to run safely in production environments with comprehensi
 - **Systemd Integration**: Run as a system service with timer-based execution
 - **Error Recovery**: Graceful handling of AWS API errors and system failures
 
+## Why
+
+Traditional approaches to mounting EBS volumes on EC2 instances require passing volume IDs to startup scripts or user data. This creates a disconnect: the volume is defined in one place (your IaC), but the mounting logic lives somewhere else entirely (a shell script, user data, or a configuration management tool). Keeping both in sync is error-prone, especially when scaling across environments.
+
+EBS Auto-Mount takes a different approach. By using tags to match volumes to instances, you can define the mount point right where you define the volume in your Infrastructure as Code. No volume IDs to pass around, no glue scripts to maintain.
+
+### Terraform example
+
+With EBS Auto-Mount, your Terraform code becomes the single source of truth for both the volume and where it gets mounted:
+
+```hcl
+resource "aws_ebs_volume" "data" {
+  availability_zone = "us-east-1a"
+  size              = 100
+  type              = "gp3"
+
+  tags = {
+    Name                = "web-server-01-data"
+    EBS-TAG-MOUNT-SERVER = "web-server-01"
+    EBS-TAG-MOUNT-PATH   = "/data"
+  }
+}
+
+resource "aws_ebs_volume" "logs" {
+  availability_zone = "us-east-1a"
+  size              = 50
+  type              = "gp3"
+
+  tags = {
+    Name                = "web-server-01-logs"
+    EBS-TAG-MOUNT-SERVER = "web-server-01"
+    EBS-TAG-MOUNT-PATH   = "/var/log/app"
+  }
+}
+
+resource "aws_instance" "web" {
+  ami               = "ami-0abcdef1234567890"
+  instance_type     = "t3.medium"
+  availability_zone = "us-east-1a"
+
+  tags = {
+    Name                = "web-server-01"
+    EBS-TAG-MOUNT-SERVER = "web-server-01"
+  }
+
+  user_data = <<-EOF
+    #!/bin/bash
+    # EBS Auto-Mount handles the rest — no volume IDs needed
+    ebs-auto-mount
+  EOF
+}
+```
+
+Compare this to the traditional approach, where you'd need to hard-code or pass volume IDs through variables, wire them into `aws_volume_attachment` resources, and still write a script to format and mount them at the right path. With EBS Auto-Mount, adding a new volume is just another `aws_ebs_volume` resource with the right tags — the instance picks it up automatically.
+
+This pattern works equally well with CloudFormation, Pulumi, or any IaC tool that can set EC2 and EBS tags.
+
 ## Quick Start
 
 ### 1. Installation
 
 ```bash
-# Clone the repository
-git clone https://github.com/your-org/ebs-auto-mount.git
-cd ebs-auto-mount
+# Download the latest release
+curl -LO https://github.com/your-org/ebs-auto-mount/releases/latest/download/ebs-auto-mount-latest.tar.gz
 
-# Build the project
-cargo build --release
-
-# Install as a system service (requires root)
-sudo ./deployment/install.sh
+# Extract and install
+tar -xzf ebs-auto-mount-latest.tar.gz
+cd ebs-auto-mount-*
+sudo ./install.sh
 ```
 
 ### 2. Configure Tags
@@ -67,11 +122,9 @@ sudo ebs-auto-mount --dry-run
 ## Prerequisites
 
 - **Operating System**: Linux (tested on Amazon Linux 2, Ubuntu, RHEL)
-- **Rust**: Version 1.70 or later (for building from source)
 - **Permissions**: Root access for mounting operations
 - **AWS**: EC2 instance with appropriate IAM role
 - **Network**: Access to AWS APIs and EC2 instance metadata service
-
 ## Required AWS Permissions
 
 The EC2 instance must have an IAM role with the following permissions. Use the provided IAM policy template:
@@ -89,25 +142,34 @@ aws iam create-policy --policy-name EBSAutoMountPolicy --policy-document file://
 
 ## Installation Methods
 
-### Method 1: Automated Installation (Recommended)
+### Method 1: Download from GitHub (Recommended)
+
+Download the pre-built package from the [GitHub Releases](https://github.com/your-org/ebs-auto-mount/releases) page:
 
 ```bash
-# Build and install in one step
-cargo build --release
-sudo ./deployment/install.sh
+# Download a specific version
+VERSION="1.0.0"
+curl -LO "https://github.com/your-org/ebs-auto-mount/releases/download/v${VERSION}/ebs-auto-mount-${VERSION}.tar.gz"
 
-# Or specify custom binary path
-sudo ./deployment/install.sh /path/to/ebs-auto-mount
+# Or download the latest release
+curl -LO https://github.com/your-org/ebs-auto-mount/releases/latest/download/ebs-auto-mount-latest.tar.gz
+
+# Extract the package
+tar -xzf ebs-auto-mount-*.tar.gz
+cd ebs-auto-mount-*
+
+# Run the installer (requires root on an EC2 instance)
+sudo ./install.sh
 ```
 
-### Method 2: Manual Installation
+### Method 2: Manual Installation from Package
+
+If you prefer to install the components yourself after downloading and extracting the package:
 
 ```bash
-# Build the binary
-cargo build --release
-
 # Copy binary to system location
 sudo cp target/release/ebs-auto-mount /usr/local/bin/
+sudo chmod +x /usr/local/bin/ebs-auto-mount
 
 # Create configuration directory
 sudo mkdir -p /etc/ebs-auto-mount
